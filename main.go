@@ -40,6 +40,8 @@ func main() {
 }
 
 func run(in io.Reader, out io.Writer, errOut io.Writer) error {
+	flags := loadFlag()
+
 	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -58,7 +60,7 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 
 		if len(reflected) == 0 {
 			// TODO: wrap in verbose mode
-			//fmt.Printf("no params were reflected in %s\n", c.url)
+			fmt.Printf("no params were reflected in %s\n", c.url)
 			return
 		}
 
@@ -80,7 +82,7 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	})
 
 	done := makePool(charChecks, func(c paramCheck, output chan paramCheck) {
-		unfiltered := checkUnfilteredChars(c.url, c.param, errOut)
+		unfiltered := checkUnfilteredChars(c.url, c.param, flags.userAgent,errOut)
 		if len(unfiltered) > 0 {
 			fmt.Fprintf(out, "URL: %s Param: %s Unfiltered: %v\n", c.url, c.param, unfiltered)
 		}
@@ -90,7 +92,7 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 		targetURL := strings.TrimSpace(sc.Text())
 		if targetURL == "" {
 			continue
-		}
+<F11>\	}
 
 		initialChecks <- paramCheck{url: targetURL}
 	}
@@ -105,7 +107,7 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	return nil
 }
 
-func checkUnfilteredChars(targetURL, param string, errOut io.Writer) []string {
+func checkUnfilteredChars(targetURL, param, userAgent string, errOut io.Writer) []string {
 	unfiltered := make([]string, 0)
 	for _, char := range []string{"\"", "'", "<", ">", "$", "|", "(", ")", "`", ":", ";", "{", "}"} {
 		wasReflected, err := checkAppend(targetURL, param, "aprefix"+char+"asuffix")
@@ -132,7 +134,7 @@ func checkReflected(targetURL string) ([]string, error) {
 	}
 
 	// temporary. Needs to be an option
-	req.Header.Add("User-Agent", "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.100 Safari/537.36")
+	req.Header.Add("User-Agent", userAgent)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
