@@ -40,6 +40,13 @@ func main() {
 }
 
 func run(in io.Reader, out io.Writer, errOut io.Writer) error {
+	flags := loadFlags()
+
+	userAgent, ok := flags["userAgent"].(string)
+	if !ok {
+		userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.100 Safari/537.36"
+	}
+
 	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -50,15 +57,14 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	initialChecks := make(chan paramCheck, 40)
 
 	appendChecks := makePool(initialChecks, func(c paramCheck, output chan paramCheck) {
-		reflected, err := checkReflected(c.url)
+		reflected, err := checkReflected(c.url, userAgent)
 		if err != nil {
 			fmt.Fprintf(errOut, "error from checkReflected for url %s: %s\n", c.url, err)
 			return
 		}
 
 		if len(reflected) == 0 {
-			// TODO: wrap in verbose mode
-			//fmt.Printf("no params were reflected in %s\n", c.url)
+			fmt.Fprintf(out, "no params were reflected in %s\n", c.url)
 			return
 		}
 
@@ -68,7 +74,7 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	})
 
 	charChecks := makePool(appendChecks, func(c paramCheck, output chan paramCheck) {
-		wasReflected, err := checkAppend(c.url, c.param, "iy3j4h234hjb23234")
+		wasReflected, err := checkAppend(c.url, c.param, "iy3j4h234hjb23234", userAgent)
 		if err != nil {
 			fmt.Fprintf(errOut, "error from checkAppend for url %s with param %s: %s\n", c.url, c.param, err)
 			return
@@ -80,9 +86,11 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	})
 
 	done := makePool(charChecks, func(c paramCheck, output chan paramCheck) {
-		unfiltered := checkUnfilteredChars(c.url, c.param, errOut)
+		unfiltered := checkUnfilteredChars(c.url, c.param, userAgent, errOut)
+
 		if len(unfiltered) > 0 {
-			fmt.Fprintf(out, "URL: %s Param: %s Unfiltered: %v\n", c.url, c.param, unfiltered)
+			fmt.Fprintf(out, "URL: %s Param: %s Unfiltered: \033[31m%v\033[0m\n",
+				c.url, c.param, unfiltered)
 		}
 	})
 
@@ -105,12 +113,15 @@ func run(in io.Reader, out io.Writer, errOut io.Writer) error {
 	return nil
 }
 
-func checkUnfilteredChars(targetURL, param string, errOut io.Writer) []string {
+func checkUnfilteredChars(targetURL, param, userAgent string, errOut io.Writer) []string {
 	unfiltered := make([]string, 0)
+
 	for _, char := range []string{"\"", "'", "<", ">", "$", "|", "(", ")", "`", ":", ";", "{", "}"} {
-		wasReflected, err := checkAppend(targetURL, param, "aprefix"+char+"asuffix")
+		wasReflected, err := checkAppend(targetURL, param, "aprefix"+char+"asuffix", userAgent)
+
 		if err != nil {
-			fmt.Fprintf(errOut, "error from checkAppend for url %s with param %s with %s: %s\n", targetURL, param, char, err)
+			fmt.Fprintf(errOut, "error from checkAppend for url %s with param %s with %s: %s\n",
+				targetURL, param, char, err)
 			continue
 		}
 
@@ -122,8 +133,7 @@ func checkUnfilteredChars(targetURL, param string, errOut io.Writer) []string {
 	return unfiltered
 }
 
-func checkReflected(targetURL string) ([]string, error) {
-
+func checkReflected(targetURL, userAgent string) ([]string, error) {
 	out := make([]string, 0)
 
 	req, err := http.NewRequest("GET", targetURL, nil)
@@ -131,30 +141,28 @@ func checkReflected(targetURL string) ([]string, error) {
 		return out, err
 	}
 
-	// temporary. Needs to be an option
-	req.Header.Add("User-Agent", "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.100 Safari/537.36")
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return out, err
 	}
+
 	if resp.Body == nil {
-		return out, err
+		return out, nil
 	}
+
 	defer resp.Body.Close()
 
-	// always read the full body so we can re-use the tcp connection
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return out, err
 	}
 
-	// nope (:
 	if strings.HasPrefix(resp.Status, "3") {
 		return out, nil
 	}
 
-	// also nope
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if ct != "" && !strings.Contains(ct, "html") {
 		return out, nil
@@ -180,7 +188,7 @@ func checkReflected(targetURL string) ([]string, error) {
 	return out, nil
 }
 
-func checkAppend(targetURL, param, suffix string) (bool, error) {
+func checkAppend(targetURL, param, suffix, userAgent string) (bool, error) {
 	u, err := url.Parse(targetURL)
 	if err != nil {
 		return false, err
@@ -188,15 +196,11 @@ func checkAppend(targetURL, param, suffix string) (bool, error) {
 
 	qs := u.Query()
 	val := qs.Get(param)
-	//if val == "" {
-	//return false, nil
-	//return false, fmt.Errorf("can't append to non-existant param %s", param)
-	//}
 
 	qs.Set(param, val+suffix)
 	u.RawQuery = qs.Encode()
 
-	reflected, err := checkReflected(u.String())
+	reflected, err := checkReflected(u.String(), userAgent)
 	if err != nil {
 		return false, err
 	}
@@ -216,13 +220,16 @@ func makePool(input chan paramCheck, fn workerFunc) chan paramCheck {
 	var wg sync.WaitGroup
 
 	output := make(chan paramCheck)
+
 	for i := 0; i < 40; i++ {
 		wg.Add(1)
+
 		go func() {
+			defer wg.Done()
+
 			for c := range input {
 				fn(c, output)
 			}
-			wg.Done()
 		}()
 	}
 
@@ -233,3 +240,4 @@ func makePool(input chan paramCheck, fn workerFunc) chan paramCheck {
 
 	return output
 }
+
